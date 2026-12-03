@@ -1,0 +1,44 @@
+name: Update star counts
+
+on:
+  schedule:
+    # Every 6 hours at :17 UTC. Adjust the interval to taste.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-star-counts
+  cancel-in-progress: true
+
+jobs:
+  update:
+    if: github.repository == 'allenv0/allenv0'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Render star shelf
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/render-stars.mjs
+
+      - name: Commit if changed
+        run: |
+          if [ -z "$(git status --porcelain -- assets/stars-*.svg)" ]; then
+            echo "Star counts unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/stars-*.svg
+          git commit -m "chore: update star counts [skip ci]"
+          git push
