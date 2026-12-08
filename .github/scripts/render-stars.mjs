@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+// Renders one star badge per repo for the profile README.
+// Run by .github/workflows/stars.yml, or locally with: node .github/scripts/render-stars.mjs
+
+import { readFile, writeFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const METRICS = JSON.parse(
+  await readFile(path.join(ROOT, "assets/inter-metrics.json"), "utf8"),
+);
+const FONTS = {
+  Medium: (await readFile(path.join(ROOT, "assets/Inter-Medium.woff2"))).toString("base64"),
+  SemiBold: (await readFile(path.join(ROOT, "assets/Inter-SemiBold.woff2"))).toString("base64"),
+};
+
+const REPOS = [
+  {
+    repo: "allenv0/AirPosture",
+    label: "AirPosture",
+    description: "AirPods as posture coach",
+    output: "assets/stars-airposture.svg",
+  },
+  {
+    repo: "allenv0/SCM",
+    label: "SCM",
+    description: "Multimodal visual memory search on macOS",
+    output: "assets/stars-scm.svg",
+  },
+];
+
+// Drawn from the palette on allenlee.site: warm near-black, bone, amber.
+const COLORS = {
+  top: "#211a14",
+  bottom: "#1a1410",
+  border: "#e8d5b724",
+  highlight: "#e8d5b712",
+  star: "#f0a84c",
+  title: "#e8d5b7",
+  description: "#b8a889",
+  count: "#b8a889",
+};
+
+const HEIGHT = 58;
+const RADIUS = 13;
+const PADDING = 18;
+// Transparent side margins, so adjacent badges sit 12px apart without
+// spacer characters in the README.
+const MARGIN = 6;
+const STAR = 10;
+const GAP_STAR_COUNT = 5;
+const GAP_TITLE_GROUP = 10;
+const TITLE_SIZE = 13;
+const DESC_SIZE = 11;
+const COUNT_SIZE = 12;
+const TITLE_LINE = 17;
+const DESC_LINE = 15;
+const LINE_GAP = 4;
+const TEXT_BLOCK = TITLE_LINE + LINE_GAP + DESC_LINE;
+const TOP = (HEIGHT - TEXT_BLOCK) / 2;
+const TITLE_BASELINE = TOP + (TITLE_LINE - TITLE_SIZE) / 2 + (TITLE_SIZE * 0.727);
+const DESC_BASELINE =
+  TOP + TITLE_LINE + LINE_GAP + (DESC_LINE - DESC_SIZE) / 2 + DESC_SIZE * 0.727;
+// Optical center of the title's caps, nudged for the star's visual weight.
+const STAR_CY =
+  TOP + (TITLE_LINE - TITLE_SIZE) / 2 + (TITLE_SIZE * 0.727) / 2 + 0.44;
+
+const token = process.env.GITHUB_TOKEN;
+const headers = {
+  Accept: "application/vnd.github+json",
+  "X-GitHub-Api-Version": "2022-11-28",
+  "User-Agent": "allenv0-profile-stars",
+  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+};
+
+async function getStars(repo) {
+  const res = await fetch(`https://api.github.com/repos/${repo}`, { headers });
+  if (!res.ok) {
+    throw new Error(`GitHub API ${res.status} for ${repo}: ${await res.text()}`);
+  }
+  const { stargazers_count: stars } = await res.json();
+  if (typeof stars !== "number") {
+    throw new Error(`No stargazers_count in response for ${repo}`);
+  }
+  return stars;
+}
+
+const escapeXml = (value) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+function widthOf(text, weight, size) {
+  return [...text].reduce((sum, char) => {
+    const advance = METRICS[weight]?.[char];
+    if (advance === undefined) {
+      throw new Error(`Inter ${weight} has no metrics for ${JSON.stringify(char)}`);
+    }
+    return sum + advance * size;
+  }, 0);
+}
+
+// A five-point star with rounded tips, drawn as a path so it stays crisp
+// and doesn't depend on a star glyph being present in the font.
+function starPath(cx, cy, outer = 4.55, inner = 1.98) {
+  const points = [];
+  for (let i = 0; i < 10; i += 1) {
+    const radius = i % 2 === 0 ? outer : inner;
+    const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+    points.push(
+      `${(cx + radius * Math.cos(angle)).toFixed(2)},${(cy + radius * Math.sin(angle)).toFixed(2)}`,
+    );
+  }
+  return `M${points.join("L")}Z`;
+}
+
+const counts = await Promise.all(REPOS.map(({ repo }) => getStars(repo)));
+const cards = REPOS.map((repo, index) => {
+  const count = new Intl.NumberFormat("en-US").format(counts[index]);
+  const titleWidth = widthOf(repo.label, "Medium", TITLE_SIZE);
+  const descWidth = widthOf(repo.description, "Medium", DESC_SIZE);
+  const countWidth = widthOf(count, "SemiBold", COUNT_SIZE);
+  const groupWidth = STAR + GAP_STAR_COUNT + countWidth;
+  const titleRowWidth = titleWidth + GAP_TITLE_GROUP + groupWidth;
+  return {
+    ...repo,
+    count,
+    groupWidth,
+    contentWidth: Math.max(titleRowWidth, descWidth),
+  };
+});
+
+// Equal-width cards read as a deliberate pair, so both take the widest copy.
+const pillWidth = Math.ceil(
+  Math.max(...cards.map(({ contentWidth }) => contentWidth)) + PADDING * 2,
+);
+const width = pillWidth + MARGIN * 2;
+
+for (const { label, description, count, groupWidth, output } of cards) {
+  const titleX = MARGIN + PADDING;
+  const groupX = MARGIN + pillWidth - PADDING - groupWidth;
+  const starX = groupX + STAR / 2;
+  const countX = groupX + STAR + GAP_STAR_COUNT;
+  const title = `${label} — ${description} — ${count} GitHub stars`;
+
+  const svg = `<!-- Generated by .github/scripts/render-stars.mjs. Typeface: Inter by Rasmus Andersson, SIL OFL 1.1 (see assets/Inter-OFL.txt). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}" role="img" aria-label="${escapeXml(title)}">
+  <title>${escapeXml(title)}</title>
+  <defs>
+    <style>
+      @font-face {
+        font-family: "InterMedium";
+        src: url(data:font/woff2;base64,${FONTS.Medium}) format("woff2");
+        font-weight: 500;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: "InterSemiBold";
+        src: url(data:font/woff2;base64,${FONTS.SemiBold}) format("woff2");
+        font-weight: 600;
+        font-style: normal;
+      }
+      text {
+        font-kerning: none;
+        font-variant-ligatures: none;
+      }
+    </style>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${COLORS.top}" />
+      <stop offset="1" stop-color="${COLORS.bottom}" />
+    </linearGradient>
+  </defs>
+  <rect x="${MARGIN + 0.5}" y="0.5" width="${pillWidth - 1}" height="${HEIGHT - 1}" rx="${RADIUS}" fill="url(#bg)" stroke="${COLORS.border}" />
+  <rect x="${MARGIN + 1}" y="1" width="${pillWidth - 2}" height="1" rx="0.5" fill="${COLORS.highlight}" opacity="0.8" />
+  <text x="${titleX}" y="${TITLE_BASELINE.toFixed(2)}" font-family="InterMedium" font-size="${TITLE_SIZE}" fill="${COLORS.title}">${escapeXml(label)}</text>
+  <path d="${starPath(starX, STAR_CY)}" fill="${COLORS.star}" stroke="${COLORS.star}" stroke-width="1.1" stroke-linejoin="round" />
+  <text x="${countX.toFixed(2)}" y="${TITLE_BASELINE.toFixed(2)}" font-family="InterSemiBold" font-size="${COUNT_SIZE}" fill="${COLORS.count}">${escapeXml(count)}</text>
+  <text x="${titleX}" y="${DESC_BASELINE.toFixed(2)}" font-family="InterMedium" font-size="${DESC_SIZE}" fill="${COLORS.description}">${escapeXml(description)}</text>
+</svg>
+`;
+
+  await writeFile(path.join(ROOT, output), svg);
+  console.log(`Wrote ${output} (${width}×${HEIGHT}, card ${pillWidth}px)`);
+  console.log(`  ${label}: ${count} stars — ${description}`);
+}
